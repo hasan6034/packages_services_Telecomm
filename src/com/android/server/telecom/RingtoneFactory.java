@@ -31,6 +31,7 @@ import android.provider.Settings;
 
 import android.telecom.Log;
 import android.telecom.PhoneAccountHandle;
+import android.telephony.SubscriptionManager;
 import android.text.TextUtils;
 
 import com.android.internal.annotations.VisibleForTesting;
@@ -48,6 +49,12 @@ import java.util.List;
  */
 @VisibleForTesting
 public class RingtoneFactory {
+    /**
+     * AlphaDroid: the second SIM's ringtone, Settings.System.RINGTONE2. Spelled out because
+     * Telecom builds against system_server_current, which doesn't have the hidden constant.
+     */
+    private static final String RINGTONE2 = "ringtone2";
+
 
     private final Context mContext;
     private final CallsManager mCallsManager;
@@ -92,13 +99,23 @@ public class RingtoneFactory {
         if (ringtone == null) {
             // Contact didn't specify ringtone or custom Ringtone creation failed. Get default
             // ringtone for user or profile.
-            Context contextToUse = hasDefaultRingtoneForUser(userContext) ? userContext : mContext;
+            int subId = mCallsManager.getPhoneAccountRegistrar()
+                    .getSubscriptionIdForPhoneAccount(incomingCall.getTargetPhoneAccount());
+            int phoneId = SubscriptionManager.getSlotIndex(subId);
+            Context contextToUse = hasDefaultRingtoneForUserBySlot(userContext, phoneId)
+                    ? userContext : mContext;
+
             UserManager um = contextToUse.getSystemService(UserManager.class);
             boolean isUserUnlocked = um.isUserUnlocked(contextToUse.getUser());
             final PhoneAccountHandle accountHandle = incomingCall.getTargetPhoneAccount();
             Uri defaultRingtoneUri;
             if (isUserUnlocked) {
-                if (Flags.supportPerPhoneAccountRingtone()) {
+                // AlphaDroid: a call on the second SIM plays its own ringtone (ringtone2).
+                if (phoneId == 1) {
+                    String ringtone2 = Settings.System.getString(
+                            contextToUse.getContentResolver(), RINGTONE2);
+                    defaultRingtoneUri = ringtone2 != null ? Uri.parse(ringtone2) : null;
+                } else if (Flags.supportPerPhoneAccountRingtone()) {
                     defaultRingtoneUri = RingtoneManager.getRingtoneUriForPhoneAccountHandle(
                             contextToUse, accountHandle);
                 } else {
@@ -109,7 +126,9 @@ public class RingtoneFactory {
                     Log.i(this, "getRingtone: defaultRingtoneUri for user is null.");
                 }
             } else {
-                if (Flags.supportPerPhoneAccountRingtone()) {
+                if (phoneId == 1) {
+                    defaultRingtoneUri = Settings.System.getUriFor(RINGTONE2);
+                } else if (Flags.supportPerPhoneAccountRingtone()) {
                     defaultRingtoneUri = accountHandle != null
                             ? Settings.System.DEFAULT_RINGTONE_URI.buildUpon()
                             .appendQueryParameter(
@@ -212,12 +231,14 @@ public class RingtoneFactory {
         return null;
     }
 
-    private boolean hasDefaultRingtoneForUser(Context userContext) {
+    private boolean hasDefaultRingtoneForUserBySlot(Context userContext, int phoneId) {
         if(userContext == null) {
             return false;
         }
+        // AlphaDroid: the second SIM's ringtone lives in ringtone2.
+        String ringtoneSetting = phoneId == 1 ? RINGTONE2 : Settings.System.RINGTONE;
         return !TextUtils.isEmpty(Settings.System.getString(userContext.getContentResolver(),
-                Settings.System.RINGTONE));
+                ringtoneSetting));
     }
 
     private boolean isWorkContact(Call incomingCall) {
